@@ -1,0 +1,77 @@
+{
+  "name": "streamup",
+  "version": "1.0.0",
+  "description": "Cross-platform secure SFTP Upload Manager for Windows and Linux with SOCKS5/Tor, ProxyJump, and 60/40 privacy-speed balance",
+  "license": "MIT",
+  "author": {
+    "name": "StreamUP Contributors",
+    "email": "streamup@users.noreply.github.com"
+  },
+  "homepage": "https://github.com/cinitechshop/streamup",
+  "main": "desktop/main.js",
+  "scripts": {
+    "start": "electron .",
+    "postinstall": "node scripts/ensure-electron.js",
+    "generate:icons": "node scripts/generate-icons.js",
+    "test": "node --test test/engine.test.js",
+    "dist:win": "node scripts/generate-icons.js && electron-builder --win --x64 --ia32 --publish never",
+    "dist:linux": "node scripts/generate-icons.js && electron-builder --linux --publish never"
+  },
+  "dependencies": {
+    "socks": "^2.8.3",
+    "ssh2": "^1.16.0"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "com.streamup.app",
+    "productName": "StreamUP",
+    "files": [
+      "desktop/**/*",
+      "package.json",
+      "node_modules/**/*"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64",
+            "ia32"
+          ]
+        }
+      ],
+      "icon": "desktop/assets/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "allowElevation": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "StreamUP",
+      "installerIcon": "desktop/assets/icon.ico",
+      "uninstallerIcon": "desktop/assets/icon.ico",
+      "language": "3082",
+      "artifactName": "StreamUP-Setup-${version}-Win10-Win11-x86-x64.exe",
+      "runAfterFinish": true
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb",
+        "rpm"
+      ],
+      "category": "Network",
+      "maintainer": "StreamUP Contributors <streamup@users.noreply.github.com>",
+      "artifactName": "StreamUP-${version}-${arch}.${ext}",
+      "icon": "desktop/assets/icon.png"
+    }
+  },
+  "allowScripts": {
+    "electron@35.7.5": true
+  }
+}

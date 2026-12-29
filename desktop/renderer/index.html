@@ -1,0 +1,668 @@
+<!DOCTYPE html>
+<html lang="es" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>StreamUP — Gestor Seguro de Subidas SFTP</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Top Menu Bar (StreamDM / IDM Style) -->
+  <header class="menubar">
+    <div class="menubar-left">
+      <button class="menu-item" id="menu-add-file">Tareas</button>
+      <button class="menu-item" id="menu-resume-selected">Subidas</button>
+      <button class="menu-item" id="menu-toggle-theme">Vista (Tema)</button>
+      <button class="menu-item" id="menu-options">Opciones</button>
+      <button class="menu-item" id="menu-folders">Carpetas</button>
+      <button class="menu-item" id="menu-privacy">Privacidad 60/40</button>
+    </div>
+    <div class="menubar-right">
+      <span class="pill-status pill-watch" id="watch-pill" title="Estado del vigilante de carpeta origen">Vigilante: Inactivo</span>
+      <span class="pill-status" id="transport-pill" title="Transporte y balance de anonimato/velocidad">🔒 SFTP · 60/40</span>
+      <button class="btn-icon-small" id="btn-theme-toggle" title="Cambiar tema claro/oscuro">☀ / ☾</button>
+    </div>
+  </header>
+
+  <!-- Main Toolbar (StreamDM Icon Bar) -->
+  <nav class="toolbar">
+    <button class="tb-btn" id="tb-add" title="Añadir archivo local a la cola de subida">
+      <span class="tb-icon tb-green">+</span>
+      <span>Añadir archivo</span>
+    </button>
+    <button class="tb-btn" id="tb-resume" title="Reanudar / iniciar subida seleccionada">
+      <span class="tb-icon tb-blue">↑</span>
+      <span>Reanudar</span>
+    </button>
+    <button class="tb-btn" id="tb-stop" title="Pausar subida seleccionada">
+      <span class="tb-icon tb-amber">■</span>
+      <span>Detener</span>
+    </button>
+    <button class="tb-btn" id="tb-stop-all" title="Detener todas las subidas activas">
+      <span class="tb-icon tb-red">✋</span>
+      <span>Detener todo</span>
+    </button>
+    <div class="tb-sep"></div>
+    <button class="tb-btn" id="tb-delete" title="Eliminar subida seleccionada">
+      <span class="tb-icon tb-red">✕</span>
+      <span>Eliminar</span>
+    </button>
+    <button class="tb-btn" id="tb-delete-comp" title="Eliminar subidas completadas de la lista">
+      <span class="tb-icon tb-purple">🧹</span>
+      <span>Eliminar comp.</span>
+    </button>
+    <div class="tb-sep"></div>
+    <button class="tb-btn" id="tb-options" title="Configuración SSH, proxy, carpetas y anonimato">
+      <span class="tb-icon tb-slate">⚙</span>
+      <span>Opciones</span>
+    </button>
+    <button class="tb-btn" id="tb-scheduler" title="Programador de colas y límites de subida">
+      <span class="tb-icon tb-purple">⏱</span>
+      <span>Programador</span>
+    </button>
+    <button class="tb-btn" id="tb-start-queue" title="Iniciar cola principal">
+      <span class="tb-icon tb-teal">▶</span>
+      <span>Iniciar cola</span>
+    </button>
+    <button class="tb-btn" id="tb-stop-queue" title="Detener cola principal">
+      <span class="tb-icon tb-red">⏹</span>
+      <span>Detener cola</span>
+    </button>
+    <div class="tb-sep"></div>
+    <button class="tb-btn" id="tb-scan" title="Escanear carpeta de origen ahora">
+      <span class="tb-icon tb-blue">🔄</span>
+      <span>Escanear</span>
+    </button>
+    <button class="tb-btn" id="tb-remote" title="Explorar carpeta destino en el servidor">
+      <span class="tb-icon tb-teal">🗂</span>
+      <span>Servidor</span>
+    </button>
+  </nav>
+
+  <!-- Main Split Layout -->
+  <div class="workspace">
+    <!-- Left Categories Sidebar -->
+    <aside class="sidebar">
+      <div class="sidebar-header">Categorías</div>
+      <ul class="tree" id="category-tree">
+        <li class="tree-item active" data-filter="all">
+          <span class="tree-caret">▾</span> 📁 Todas las subidas
+          <span class="tree-count" id="cnt-all">0</span>
+        </li>
+        <ul class="tree-sub">
+          <li class="tree-item" data-filter="cat:Compressed">🗜 Comprimidos <span class="tree-count" id="cnt-Compressed">0</span></li>
+          <li class="tree-item" data-filter="cat:Documents">📄 Documentos <span class="tree-count" id="cnt-Documents">0</span></li>
+          <li class="tree-item" data-filter="cat:Music">🎵 Música <span class="tree-count" id="cnt-Music">0</span></li>
+          <li class="tree-item" data-filter="cat:Programs">📦 Programas <span class="tree-count" id="cnt-Programs">0</span></li>
+          <li class="tree-item" data-filter="cat:Video">🎬 Vídeos <span class="tree-count" id="cnt-Video">0</span></li>
+          <li class="tree-item" data-filter="cat:Other">📎 Otros <span class="tree-count" id="cnt-Other">0</span></li>
+        </ul>
+        <li class="tree-item" data-filter="unfinished">⏳ Sin completar <span class="tree-count" id="cnt-unfinished">0</span></li>
+        <li class="tree-item" data-filter="finished">✅ Completadas <span class="tree-count" id="cnt-finished">0</span></li>
+      </ul>
+
+      <div class="sidebar-header" style="margin-top:12px;">Colas</div>
+      <ul class="tree" id="queue-tree"></ul>
+    </aside>
+
+    <!-- Uploads Table -->
+    <main class="main-panel">
+      <div class="filter-bar">
+        <input type="search" id="search-input" placeholder="Buscar subida por nombre, ruta o regla..." />
+        <button class="btn btn-sm" id="btn-toggle-watch">Activar vigilante</button>
+        <span class="quota-banner" id="quota-banner" hidden></span>
+      </div>
+      <div class="table-wrap">
+        <table class="dl-table" id="uploads-table">
+          <thead>
+            <tr>
+              <th>Nombre de archivo</th>
+              <th style="width:48px;">Cola</th>
+              <th style="width:95px;">Tamaño</th>
+              <th style="width:160px;">Estado</th>
+              <th style="width:90px;">Tiempo rest.</th>
+              <th style="width:105px;">Velocidad</th>
+              <th style="width:120px;">Último intento</th>
+              <th>Destino / Regla</th>
+            </tr>
+          </thead>
+          <tbody id="uploads-tbody"></tbody>
+        </table>
+      </div>
+      <footer class="statusbar">
+        <span id="status-summary">0 elemento(s)</span>
+        <span id="status-speed">Velocidad total: 0 KB/s</span>
+      </footer>
+    </main>
+  </div>
+
+  <!-- Context Menu -->
+  <div class="context-menu" id="context-menu" hidden>
+    <button data-action="status">Ver estado de subida</button>
+    <button data-action="resume">Reanudar / Iniciar</button>
+    <button data-action="pause">Pausar</button>
+    <hr />
+    <button data-action="folder">Abrir carpeta local</button>
+    <button data-action="copy-remote">Copiar ruta remota</button>
+    <hr />
+    <button data-action="delete">Quitar de la lista</button>
+    <button data-action="delete-disk" class="danger">Eliminar de la lista y del disco</button>
+  </div>
+
+  <!-- MODAL: Add File -->
+  <div class="modal-backdrop" id="modal-add" hidden>
+    <div class="modal modal-md">
+      <div class="modal-header">
+        <span>Añadir archivo para subir vía SFTP</span>
+        <button class="modal-close" data-close="modal-add">✕</button>
+      </div>
+      <div class="modal-body">
+        <label>Archivo local:</label>
+        <div class="row-gap">
+          <input type="text" id="add-local-path" placeholder="Selecciona un archivo del equipo..." />
+          <button class="btn" id="btn-pick-file">Examinar...</button>
+        </div>
+
+        <label>Carpeta destino en el servidor (opcional, usa la predeterminada de Opciones):</label>
+        <input type="text" id="add-remote-dir" placeholder="/ruta/destino/en/servidor" />
+
+        <div class="grid-2">
+          <div>
+            <label>Categoría:</label>
+            <select id="add-category">
+              <option value="">Automática</option>
+              <option value="Video">Vídeo</option>
+              <option value="Music">Música</option>
+              <option value="Compressed">Comprimidos</option>
+              <option value="Documents">Documentos</option>
+              <option value="Programs">Programas</option>
+              <option value="Other">Otros</option>
+            </select>
+          </div>
+          <div>
+            <label>Cola:</label>
+            <select id="add-queue">
+              <option value="main">Cola principal</option>
+              <option value="sync">Cola de sincronización</option>
+            </select>
+          </div>
+        </div>
+        <div class="probe-note" id="add-note"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn" id="btn-add-later">Subir luego (Cola)</button>
+        <button class="btn btn-primary" id="btn-add-now">Iniciar subida</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Upload Status Dialog (StreamDM IDM Style) -->
+  <div class="modal-backdrop" id="modal-status" hidden>
+    <div class="modal modal-status">
+      <div class="modal-header">
+        <span id="st-window-title">0% Subida</span>
+        <button class="modal-close" data-close="modal-status">✕</button>
+      </div>
+      <div class="tabs">
+        <button class="tab active" data-tab="st-tab-info">Estado de subida</button>
+        <button class="tab" data-tab="st-tab-limiter">Limitador de velocidad</button>
+        <button class="tab" data-tab="st-tab-done">Opciones al completar</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="tab-panel active" id="st-tab-info">
+          <div class="st-url" id="st-url"></div>
+          <div class="st-grid">
+            <span>Estado</span><strong id="st-status" class="accent-text">-</strong>
+            <span>Tamaño de archivo</span><span id="st-size">-</span>
+            <span>Enviado</span><span id="st-uploaded">-</span>
+            <span>Velocidad</span><span id="st-speed">-</span>
+            <span>Tiempo restante</span><span id="st-eta">-</span>
+            <span>Capacidad de reanudar</span><span id="st-resume">-</span>
+          </div>
+
+          <div class="progress-outer">
+            <div class="progress-inner" id="st-progress-bar" style="width:0%"></div>
+          </div>
+
+          <div class="st-actions-row">
+            <button class="btn" id="st-toggle-details">&lt;&lt; Ocultar detalles</button>
+            <div class="row-gap">
+              <button class="btn" id="st-btn-pause-resume">Pausar</button>
+              <button class="btn" id="st-btn-open-folder">Abrir carpeta local</button>
+              <button class="btn" data-close="modal-status">Cerrar</button>
+            </div>
+          </div>
+
+          <div id="st-details-panel">
+            <div class="seg-title">Bloques enviados y progreso por etapa cifrada</div>
+            <div class="seg-map" id="st-seg-map"></div>
+            <div class="seg-table-wrap">
+              <table class="seg-table">
+                <thead>
+                  <tr><th>N.</th><th>Enviado</th><th>Info</th></tr>
+                </thead>
+                <tbody id="st-seg-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="tab-panel" id="st-tab-limiter">
+          <label class="checkbox-row">
+            <input type="checkbox" id="st-limit-enabled" />
+            <span>Activar limitador de velocidad para esta subida</span>
+          </label>
+          <div class="row-gap" style="margin-top:10px;">
+            <label style="margin:0;">Velocidad máxima (KB/s):</label>
+            <input type="number" id="st-limit-kbps" min="0" value="500" style="width:120px;" />
+            <button class="btn btn-primary" id="st-limit-apply">Aplicar</button>
+          </div>
+        </div>
+
+        <div class="tab-panel" id="st-tab-done">
+          <label class="checkbox-row">
+            <input type="checkbox" id="st-done-shutdown" />
+            <span>Apagar el ordenador al completar esta subida</span>
+          </label>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Scheduler & Limits -->
+  <div class="modal-backdrop" id="modal-scheduler" hidden>
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <span>Programador de colas y Límites de subida</span>
+        <button class="modal-close" data-close="modal-scheduler">✕</button>
+      </div>
+      <div class="modal-body sched-layout">
+        <div class="sched-left">
+          <div class="sched-left-title">Colas</div>
+          <ul class="sched-list" id="sched-list"></ul>
+          <div class="row-gap" style="margin-top:8px;">
+            <button class="btn" id="sched-new-queue">Nueva cola</button>
+            <button class="btn" id="sched-del-queue">Eliminar</button>
+          </div>
+        </div>
+        <div class="sched-right" id="sched-right-queue">
+          <h4 id="sched-q-title">Cola principal</h4>
+          <div class="row-gap">
+            <label class="checkbox-row"><input type="radio" name="sched-mode" value="one-time" /> Subida única</label>
+            <label class="checkbox-row"><input type="radio" name="sched-mode" value="periodic" /> Sincronización periódica</label>
+          </div>
+          <label class="checkbox-row"><input type="checkbox" id="sq-startup" /> Iniciar cola al arrancar StreamUP</label>
+          <div class="row-gap">
+            <label class="checkbox-row"><input type="checkbox" id="sq-start-at" /> Iniciar a las:</label>
+            <input type="text" id="sq-start-time" value="23:00:00" style="width:100px;" />
+          </div>
+          <div class="row-gap">
+            <label class="checkbox-row"><input type="checkbox" id="sq-repeat" /> Repetir cada:</label>
+            <input type="number" id="sq-rep-h" min="0" max="72" value="2" style="width:65px;" /> h
+            <input type="number" id="sq-rep-m" min="0" max="59" value="0" style="width:65px;" /> min
+          </div>
+          <div class="days-grid" id="sq-days">
+            <label><input type="checkbox" data-day="0" /> Dom</label>
+            <label><input type="checkbox" data-day="1" /> Lun</label>
+            <label><input type="checkbox" data-day="2" /> Mar</label>
+            <label><input type="checkbox" data-day="3" /> Mié</label>
+            <label><input type="checkbox" data-day="4" /> Jue</label>
+            <label><input type="checkbox" data-day="5" /> Vie</label>
+            <label><input type="checkbox" data-day="6" /> Sáb</label>
+          </div>
+          <div class="row-gap">
+            <label class="checkbox-row"><input type="checkbox" id="sq-stop-at" /> Detener a las:</label>
+            <input type="text" id="sq-stop-time" value="07:30:00" style="width:100px;" />
+          </div>
+          <div class="row-gap">
+            <label style="margin:0;">Subidas simultáneas:</label>
+            <input type="number" id="sq-concurrent" min="1" max="10" value="2" style="width:70px;" />
+            <label style="margin:0;">Reintentos:</label>
+            <input type="number" id="sq-retries" min="0" max="50" value="10" style="width:70px;" />
+          </div>
+          <label class="checkbox-row"><input type="checkbox" id="sq-exit-done" /> Cerrar StreamUP al terminar la cola</label>
+          <div class="row-gap">
+            <label class="checkbox-row"><input type="checkbox" id="sq-shutdown-done" /> Acción de energía al terminar:</label>
+            <select id="sq-shutdown-mode" style="width:150px;">
+              <option value="shutdown">Apagar PC</option>
+              <option value="sleep">Suspender PC</option>
+              <option value="restart">Reiniciar PC</option>
+            </select>
+          </div>
+          <div class="row-gap" style="margin-top:12px;">
+            <button class="btn btn-primary" id="sq-start-now">Iniciar ahora</button>
+            <button class="btn" id="sq-stop-now">Detener</button>
+            <button class="btn" id="sq-save">Aplicar</button>
+          </div>
+        </div>
+
+        <div class="sched-right" id="sched-right-limits" hidden>
+          <h4>Límites de subida (Cuota)</h4>
+          <label class="checkbox-row"><input type="checkbox" id="ql-enabled" /> Activar límites de subida</label>
+          <div class="row-gap" style="margin-top:10px;">
+            <span>No subir más de</span>
+            <input type="number" id="ql-max-mb" min="1" value="2048" style="width:95px;" />
+            <span>MB cada</span>
+            <input type="number" id="ql-hours" min="1" value="5" style="width:75px;" />
+            <span>horas</span>
+          </div>
+          <div class="probe-note" id="ql-usage-note"></div>
+          <div style="margin-top:14px;">
+            <button class="btn btn-primary" id="ql-save">Guardar límites</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Options (Tabbed: SSH, Encapsulation, Folders, Privacy 60/40) -->
+  <div class="modal-backdrop" id="modal-options" hidden>
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <span>Opciones — Conexión SSH, Encapsulamiento, Carpetas y Privacidad</span>
+        <button class="modal-close" data-close="modal-options">✕</button>
+      </div>
+      <div class="tabs" id="opt-tabs">
+        <button class="tab active" data-tab="opt-tab-ssh">1. Servidor SSH/SFTP</button>
+        <button class="tab" data-tab="opt-tab-net">2. Encapsulamiento</button>
+        <button class="tab" data-tab="opt-tab-folders">3. Carpetas (Origen / Destino)</button>
+        <button class="tab" data-tab="opt-tab-privacy">4. Privacidad (60/40)</button>
+      </div>
+
+      <div class="modal-body">
+        <!-- TAB 1: SSH/SFTP -->
+        <div class="tab-panel active" id="opt-tab-ssh">
+          <div class="grid-3">
+            <div style="grid-column: span 2;">
+              <label>Servidor / Host (IP, dominio o dirección .onion):</label>
+              <input type="text" id="opt-host" placeholder="ejemplo.com, 192.0.2.10 o xxxx.onion" />
+            </div>
+            <div>
+              <label>Puerto SSH:</label>
+              <input type="number" id="opt-port" min="1" max="65535" value="22" />
+            </div>
+          </div>
+
+          <div class="grid-2" style="margin-top:6px;">
+            <div>
+              <label>Usuario SSH:</label>
+              <input type="text" id="opt-username" placeholder="usuario (recomendado no usar root)" />
+            </div>
+            <div>
+              <label>Modo de acceso:</label>
+              <select id="opt-auth-mode">
+                <option value="key">Archivo de clave privada (Ed25519 / RSA)</option>
+                <option value="password">Contraseña (normal)</option>
+                <option value="interactive">Interactivo (solo en memoria)</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="opt-auth-key-box" class="section-box" style="margin-top:8px;">
+            <label>Archivo de clave privada:</label>
+            <div class="row-gap">
+              <input type="text" id="opt-key-path" placeholder="C:\Users\...\id_ed25519 o ~/.ssh/id_ed25519" />
+              <button class="btn" id="opt-browse-key">Examinar...</button>
+            </div>
+            <label style="margin-top:6px;display:block;">Frase de paso de la clave (opcional, cifrada con almacén del SO):</label>
+            <input type="password" id="opt-key-passphrase" placeholder="Dejar vacío para conservar o si no tiene passphrase" />
+          </div>
+
+          <div id="opt-auth-password-box" class="section-box" style="margin-top:8px;" hidden>
+            <label>Contraseña SSH (cifrada con almacén seguro del SO):</label>
+            <input type="password" id="opt-password" placeholder="Dejar vacío para conservar la guardada" />
+          </div>
+
+          <div id="opt-auth-interactive-box" class="section-box" style="margin-top:8px;" hidden>
+            <label>Secreto de sesión (solo en RAM, no se guarda en disco):</label>
+            <input type="password" id="opt-interactive-secret" placeholder="Contraseña o respuesta interactiva" />
+          </div>
+
+          <div class="section-box" style="margin-top:8px;">
+            <div class="row-gap" style="justify-content:space-between;">
+              <span><strong>Huella del servidor (Host Key Pinning):</strong></span>
+              <button class="btn btn-sm" id="btn-reset-target-fp">Restablecer huella</button>
+            </div>
+            <code class="fp-code" id="opt-target-fp">Se fijará automáticamente en la primera conexión (TOFU)</code>
+          </div>
+
+          <div class="row-gap" style="margin-top:10px;">
+            <button class="btn btn-primary" id="btn-test-conn">Probar conexión</button>
+            <span class="probe-note" id="opt-test-note"></span>
+          </div>
+        </div>
+
+        <!-- TAB 2: ENCAPSULAMIENTO & RED -->
+        <div class="tab-panel" id="opt-tab-net">
+          <div class="section-box">
+            <label>Modo de encapsulamiento de red:</label>
+            <select id="opt-transport-mode">
+              <option value="direct">SFTP Directo (Cifrado SSH estricto AEAD)</option>
+              <option value="socks5">Proxy SOCKS5 / Tor (DNS remoto, sin fugas, soporta .onion)</option>
+              <option value="jump">ProxyJump / Bastion SSH (Multi-hop cifrado anidado)</option>
+            </select>
+            <label class="checkbox-row" style="margin-top:8px;">
+              <input type="checkbox" id="opt-kill-switch" checked />
+              <span><strong>Kill-Switch estricto:</strong> Si falla el proxy SOCKS5/Tor o el salto ProxyJump, detener inmediatamente (nunca conectar en directo).</span>
+            </label>
+          </div>
+
+          <div id="opt-socks-box" class="section-box" style="margin-top:8px;" hidden>
+            <strong>Proxy SOCKS5 / Tor</strong>
+            <div class="grid-3" style="margin-top:6px;">
+              <div style="grid-column: span 2;">
+                <label>Host del proxy:</label>
+                <input type="text" id="opt-socks-host" value="127.0.0.1" placeholder="127.0.0.1" />
+              </div>
+              <div>
+                <label>Puerto:</label>
+                <input type="number" id="opt-socks-port" value="9050" min="1" max="65535" />
+              </div>
+            </div>
+            <div class="grid-2" style="margin-top:6px;">
+              <div>
+                <label>Usuario SOCKS5 (opcional):</label>
+                <input type="text" id="opt-socks-user" placeholder="Vacío para Tor" />
+              </div>
+              <div>
+                <label>Contraseña SOCKS5 (opcional):</label>
+                <input type="password" id="opt-socks-password" placeholder="Vacío para Tor" />
+              </div>
+            </div>
+            <div class="hint-text">Con Tor (<code>127.0.0.1:9050</code> o Tor Browser <code>9150</code>), StreamUP resuelve los dominios remotamente (<code>SOCKS5h</code>) para evitar fugas DNS.</div>
+          </div>
+
+          <div id="opt-jump-box" class="section-box" style="margin-top:8px;" hidden>
+            <strong>ProxyJump / Servidor puente (Bastion SSH)</strong>
+            <div class="grid-3" style="margin-top:6px;">
+              <div style="grid-column: span 2;">
+                <label>Servidor puente (Host):</label>
+                <input type="text" id="opt-jump-host" placeholder="puente.ejemplo.com" />
+              </div>
+              <div>
+                <label>Puerto:</label>
+                <input type="number" id="opt-jump-port" value="22" min="1" max="65535" />
+              </div>
+            </div>
+            <div class="grid-2" style="margin-top:6px;">
+              <div>
+                <label>Usuario del puente:</label>
+                <input type="text" id="opt-jump-user" placeholder="jumpuser" />
+              </div>
+              <div>
+                <label>Autenticación del puente:</label>
+                <select id="opt-jump-auth">
+                  <option value="key">Archivo de clave privada</option>
+                  <option value="password">Contraseña</option>
+                </select>
+              </div>
+            </div>
+            <div class="row-gap" style="margin-top:6px;">
+              <input type="text" id="opt-jump-key" placeholder="Clave del puente (vacío = usar la principal)" />
+              <button class="btn" id="opt-browse-jump-key">Examinar...</button>
+            </div>
+            <div class="grid-2" style="margin-top:6px;">
+              <div>
+                <label>Contraseña / passphrase del puente (opcional):</label>
+                <input type="password" id="opt-jump-secret" placeholder="Dejar vacío para conservar" />
+              </div>
+              <div style="display:flex;align-items:flex-end;">
+                <label class="checkbox-row">
+                  <input type="checkbox" id="opt-jump-via-socks" />
+                  <span>Enrutar también el puente vía SOCKS5/Tor</span>
+                </label>
+              </div>
+            </div>
+            <div class="row-gap" style="justify-content:space-between;margin-top:6px;">
+              <code class="fp-code" id="opt-jump-fp">Huella del puente: pendiente</code>
+              <button class="btn btn-sm" id="btn-reset-jump-fp">Restablecer</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 3: CARPETAS (SEPARADAS: ORIGEN Y DESTINO) -->
+        <div class="tab-panel" id="opt-tab-folders">
+          <div class="section-box">
+            <strong>Sección 1 — Carpeta de origen (en este equipo)</strong>
+            <div class="row-gap" style="margin-top:6px;">
+              <input type="text" id="opt-source-dir" placeholder="Selecciona la carpeta local a vigilar y subir..." />
+              <button class="btn" id="opt-browse-source">Examinar...</button>
+            </div>
+            <div class="grid-2" style="margin-top:8px;">
+              <div>
+                <label>Espera de estabilidad antes de subir (segundos):</label>
+                <input type="number" id="opt-stability" min="0" max="120" value="5" />
+              </div>
+              <div>
+                <label>Extensiones ignoradas (separadas por coma):</label>
+                <input type="text" id="opt-ignore-ext" value=".part,.tmp,.crdownload,.download,.opdownload,.streamdm" />
+              </div>
+            </div>
+            <div class="row-gap" style="margin-top:8px;flex-wrap:wrap;">
+              <label class="checkbox-row"><input type="checkbox" id="opt-watch-enabled" /> Vigilar carpeta de origen automáticamente</label>
+              <label class="checkbox-row"><input type="checkbox" id="opt-autostart" /> Subir archivos nuevos automáticamente</label>
+              <label class="checkbox-row"><input type="checkbox" id="opt-preserve-subdirs" /> Mantener subcarpetas en el servidor</label>
+            </div>
+          </div>
+
+          <div class="section-box" style="margin-top:10px;">
+            <strong>Sección 2 — Carpeta destino (en el servidor SSH/SFTP)</strong>
+            <div class="row-gap" style="margin-top:6px;">
+              <input type="text" id="opt-remote-dir" placeholder="/ruta/destino/en/servidor (ej. /var/lib/uploads)" />
+              <button class="btn" id="opt-browse-remote">Explorar servidor</button>
+            </div>
+            <div class="grid-2" style="margin-top:8px;">
+              <div>
+                <label>Acción después de completar y verificar:</label>
+                <select id="opt-post-action">
+                  <option value="keep">Mantener archivo local</option>
+                  <option value="move">Mover a carpeta de subidos</option>
+                  <option value="delete">Eliminar archivo local</option>
+                </select>
+              </div>
+              <div id="opt-archive-wrap">
+                <label>Carpeta local de subidos (si eliges Mover):</label>
+                <div class="row-gap">
+                  <input type="text" id="opt-archive-dir" placeholder="Carpeta de archivo..." />
+                  <button class="btn" id="opt-browse-archive">...</button>
+                </div>
+              </div>
+            </div>
+            <label class="checkbox-row" style="margin-top:6px;">
+              <input type="checkbox" id="opt-secure-delete" />
+              <span>Borrado seguro (sobrescritura aleatoria 1 pasada antes de eliminar)</span>
+            </label>
+          </div>
+
+          <div class="section-box" style="margin-top:10px;">
+            <div class="row-gap" style="justify-content:space-between;">
+              <strong>Reglas adicionales de carpetas (opcional)</strong>
+              <button class="btn btn-sm" id="btn-add-rule">+ Añadir regla</button>
+            </div>
+            <div id="opt-rules-list" class="rules-list"></div>
+          </div>
+        </div>
+
+        <!-- TAB 4: PRIVACIDAD & VELOCIDAD (60/40) -->
+        <div class="tab-panel" id="opt-tab-privacy">
+          <div class="section-box">
+            <div class="row-gap" style="justify-content:space-between;">
+              <strong>Balance Anonimato / Velocidad</strong>
+              <span class="pill-status" id="priv-label-pill">60% Anonimato / 40% Velocidad</span>
+            </div>
+            <div class="slider-row">
+              <span>⚡ Velocidad</span>
+              <input type="range" id="opt-anon-slider" min="0" max="100" step="5" value="60" />
+              <span>🛡 Anonimato</span>
+            </div>
+            <div class="priv-metrics" id="priv-metrics-grid"></div>
+          </div>
+
+          <div class="grid-2" style="margin-top:10px;">
+            <div>
+              <label>Límite global de velocidad (KB/s, 0 = ilimitado):</label>
+              <input type="number" id="opt-speed" min="0" value="0" />
+            </div>
+            <div>
+              <label>Tema visual:</label>
+              <select id="opt-theme">
+                <option value="dark">Oscuro (Dark)</option>
+                <option value="light">Claro (Light)</option>
+              </select>
+            </div>
+          </div>
+
+          <div style="margin-top:8px;display:flex;flex-direction:column;gap:6px;">
+            <label class="checkbox-row"><input type="checkbox" id="opt-prevent-sleep" /> Evitar que el sistema entre en espera (stand-by) durante las subidas</label>
+            <label class="checkbox-row"><input type="checkbox" id="opt-redact-logs" /> Ocultar rutas de usuario e IPs en mensajes de error</label>
+            <label class="checkbox-row"><input type="checkbox" id="opt-clear-exit" /> Limpiar historial de subidas completadas al cerrar StreamUP</label>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button class="btn" data-close="modal-options">Cancelar</button>
+        <button class="btn btn-primary" id="opt-save">Guardar opciones</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Remote Folder Browser -->
+  <div class="modal-backdrop" id="modal-remote" hidden>
+    <div class="modal modal-md">
+      <div class="modal-header">
+        <span>Explorar carpeta destino en el servidor SFTP</span>
+        <button class="modal-close" data-close="modal-remote">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="row-gap">
+          <button class="btn btn-sm" id="rem-up">⬆ Subir nivel</button>
+          <input type="text" id="rem-path" value="/" />
+          <button class="btn btn-sm" id="rem-go">Ir</button>
+          <button class="btn btn-sm" id="rem-mkdir">+ Carpeta</button>
+        </div>
+        <div class="grab-table-wrap">
+          <table class="dl-table">
+            <thead>
+              <tr>
+                <th>Nombre</th>
+                <th style="width:90px;">Tipo</th>
+                <th style="width:100px;">Tamaño</th>
+              </tr>
+            </thead>
+            <tbody id="rem-tbody"></tbody>
+          </table>
+        </div>
+        <div class="probe-note" id="rem-status"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn" data-close="modal-remote">Cancelar</button>
+        <button class="btn btn-primary" id="rem-select">Usar esta carpeta como destino</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,161 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const {
+  resolvePrivacyProfile,
+  randomTempFilename,
+  pickChunkSize,
+  pickJitterMs,
+  redactSensitive,
+  computeHostFingerprint,
+} = require('../desktop/engine/privacyProfile');
+const { Store, detectCategory } = require('../desktop/engine/store');
+const { FolderWatcher, parseIgnoreExtensions, shouldIgnoreFile } = require('../desktop/engine/folderWatcher');
+const { buildRemotePaths, buildSegmentSnapshot } = require('../desktop/engine/sftpUploader');
+const { normalizeRemotePath } = require('../desktop/engine/sshTransport');
+const SpeedLimiter = require('../desktop/engine/speedLimiter');
+
+test('resolvePrivacyProfile defaults to 60% anonymity / 40% speed', () => {
+  const p = resolvePrivacyProfile(60);
+  assert.equal(p.anonymityWeight, 60);
+  assert.equal(p.speedWeight, 40);
+  assert.equal(p.strictCiphers, true);
+  assert.equal(p.randomizeTempName, true);
+  assert.equal(p.stripTimestamps, true);
+  assert.equal(p.remoteDnsOnly, true);
+  assert.equal(p.maxConcurrentUploads, 2);
+  assert.ok(p.jitterMinMs > 0 && p.jitterMaxMs >= p.jitterMinMs);
+
+  const fast = resolvePrivacyProfile(10);
+  assert.equal(fast.strictCiphers, false);
+  assert.equal(fast.randomizeTempName, false);
+  assert.ok(fast.maxConcurrentUploads > p.maxConcurrentUploads);
+
+  const maxAnon = resolvePrivacyProfile(95);
+  assert.equal(maxAnon.maxConcurrentUploads, 1);
+  assert.equal(maxAnon.disableHistory, true);
+});
+
+test('randomTempFilename and chunk/jitter helpers respect bounds', () => {
+  const p = resolvePrivacyProfile(60);
+  const name1 = randomTempFilename('video.mp4');
+  const name2 = randomTempFilename('video.mp4');
+  assert.match(name1, /^\.up_[0-9a-f]{20}\.part$/);
+  assert.notEqual(name1, name2);
+
+  for (let i = 0; i < 20; i++) {
+    const chunk = pickChunkSize(p);
+    assert.ok(chunk >= p.chunkMinBytes && chunk <= p.chunkMaxBytes);
+    const jitter = pickJitterMs(p);
+    assert.ok(jitter >= p.jitterMinMs && jitter <= p.jitterMaxMs);
+  }
+});
+
+test('redactSensitive masks usernames and IPv4 octets', () => {
+  const out = redactSensitive('Error reading C:\\Users\\Alice\\id_ed25519 connecting to 10.20.30.40 and /home/bob/video.mp4');
+  assert.ok(!out.includes('Alice'));
+  assert.ok(!out.includes('bob'));
+  assert.ok(!out.includes('10.20.30.40'));
+  assert.ok(out.includes('10.20.x.x'));
+});
+
+test('computeHostFingerprint returns SHA256 base64 without padding', () => {
+  const fp = computeHostFingerprint(Buffer.from('test-host-key'));
+  assert.ok(fp.startsWith('SHA256:'));
+  assert.ok(!fp.endsWith('='));
+});
+
+test('normalizeRemotePath and buildRemotePaths preserve subdirs and obfuscate temp file', () => {
+  assert.equal(normalizeRemotePath('var\\lib\\uploads\\'), '/var/lib/uploads/');
+  const p = resolvePrivacyProfile(60);
+  const built = buildRemotePaths(
+    { filename: 'movie.mp4', relativePath: 'videos/movie.mp4', remoteBaseDir: '/srv/uploads' },
+    p
+  );
+  assert.equal(built.finalPath, '/srv/uploads/videos/movie.mp4');
+  assert.equal(built.remoteDir, '/srv/uploads/videos');
+  assert.match(built.tempName, /^\.up_[0-9a-f]{20}\.part$/);
+});
+
+test('buildSegmentSnapshot splits progress cleanly', () => {
+  const segs = buildSegmentSnapshot(1000, 500, 4);
+  assert.equal(segs.length, 4);
+  assert.equal(segs[0].status, 'Completado');
+  assert.equal(segs[1].status, 'Completado');
+  assert.equal(segs[2].status, 'En espera');
+  assert.equal(segs[3].status, 'En espera');
+});
+
+test('detectCategory and ignore extensions work accurately', () => {
+  assert.equal(detectCategory('film.mkv'), 'Video');
+  assert.equal(detectCategory('track.flac'), 'Music');
+  assert.equal(detectCategory('archive.7z'), 'Compressed');
+  const ignores = parseIgnoreExtensions('.part, .tmp, .streamdm');
+  assert.equal(shouldIgnoreFile('/tmp/a.part', ignores), true);
+  assert.equal(shouldIgnoreFile('/tmp/.up_abc123.part', ignores), true);
+  assert.equal(shouldIgnoreFile('/tmp/video.mp4', ignores), false);
+});
+
+test('Store persists settings and encrypts secrets via codec', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'streamup-test-'));
+  try {
+    const codec = {
+      encrypt: (s) => `ENC:${Buffer.from(s).toString('base64')}`,
+      decrypt: (b) => Buffer.from(b.replace(/^ENC:/, ''), 'base64').toString('utf8'),
+    };
+    const store = new Store(tmpDir, { secretCodec: codec });
+    assert.equal(store.settings.anonymityWeight, 60);
+    store.setSecret('target_password', 'super-secret');
+    assert.equal(store.getSecret('target_password'), 'super-secret');
+
+    const rawSecrets = fs.readFileSync(path.join(tmpDir, 'secrets.json'), 'utf8');
+    assert.ok(!rawSecrets.includes('super-secret'));
+
+    store.setEphemeralSecret('target_password', 'ram-only');
+    assert.equal(store.getSecret('target_password'), 'ram-only');
+    const rawSecrets2 = fs.readFileSync(path.join(tmpDir, 'secrets.json'), 'utf8');
+    assert.ok(!rawSecrets2.includes('ram-only'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('FolderWatcher detects stable files and preserves relative path', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'streamup-watch-'));
+  const dataDir = path.join(tmpDir, 'data');
+  const srcDir = path.join(tmpDir, 'src');
+  fs.mkdirSync(path.join(srcDir, 'sub'), { recursive: true });
+  fs.writeFileSync(path.join(srcDir, 'sub', 'clip.mp4'), 'hello');
+  fs.writeFileSync(path.join(srcDir, 'sub', 'half.part'), 'ignore');
+
+  const store = new Store(dataDir);
+  store.settings.sourceDir = srcDir;
+  store.settings.remoteDestDir = '/remote/inbox';
+  store.settings.stabilityWaitSec = 0;
+
+  const found = [];
+  const watcher = new FolderWatcher({
+    store,
+    onStableFile: (info) => found.push(info),
+  });
+
+  // First scan registers candidate, second scan confirms stability
+  watcher.scanOnce();
+  assert.equal(found.length, 0);
+  watcher.scanOnce();
+  assert.equal(found.length, 1);
+  assert.equal(found[0].relativePath, 'sub/clip.mp4');
+  assert.equal(found[0].remoteBaseDir, '/remote/inbox');
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('SpeedLimiter allows unlimited mode instantly', async () => {
+  const lim = new SpeedLimiter(0);
+  const start = Date.now();
+  await lim.consume(1024 * 1024);
+  assert.ok(Date.now() - start < 100);
+});
