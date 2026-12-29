@@ -235,3 +235,71 @@ test('uploadFileViaSftp uses deterministic open/write/close/stat/rename', async 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('uploadFileViaSftp pipelines concurrent writes with byte-for-byte integrity', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'streamup-pipe-'));
+  const localFile = path.join(tmpDir, 'large.bin');
+  const payload = Buffer.alloc(1024 * 1024); // 1 MB = 32 chunks of 32 KB
+  for (let i = 0; i < payload.length; i++) payload[i] = i % 251;
+  fs.writeFileSync(localFile, payload);
+
+  const files = new Map();
+  let inFlightNow = 0;
+  let maxInFlight = 0;
+  const mockSftp = {
+    stat(p, cb) {
+      if (p === '/srv' || p === '/srv/uploads') return cb(null, { size: 0 });
+      if (files.has(p)) return cb(null, { size: files.get(p).length });
+      cb(new Error('ENOENT'));
+    },
+    mkdir(p, cb) { cb(null); },
+    open(p, flags, mode, cb) {
+      if (flags === 'w') files.set(p, Buffer.alloc(0));
+      cb(null, { path: p });
+    },
+    write(handle, buf, off, len, pos, cb) {
+      inFlightNow++;
+      if (inFlightNow > maxInFlight) maxInFlight = inFlightNow;
+      setTimeout(() => {
+        const cur = files.get(handle.path) || Buffer.alloc(0);
+        const next = Buffer.alloc(Math.max(cur.length, pos + len));
+        cur.copy(next);
+        buf.copy(next, pos, off, off + len);
+        files.set(handle.path, next);
+        inFlightNow--;
+        cb(null);
+      }, 30); // simulate 30 ms RTT per packet
+    },
+    close(handle, cb) { cb(null); },
+    rename(oldP, newP, cb) {
+      files.set(newP, files.get(oldP));
+      files.delete(oldP);
+      cb(null);
+    },
+    unlink(p, cb) { files.delete(p); cb(null); },
+  };
+
+  try {
+    const start = Date.now();
+    const res = await uploadFileViaSftp({
+      sftp: mockSftp,
+      item: {
+        filename: 'large.bin',
+        localPath: localFile,
+        relativePath: 'large.bin',
+        remoteBaseDir: '/srv/uploads',
+        tempRemoteName: '',
+      },
+      settings: { anonymityWeight: 40 }, // 48 in-flight slots, 0 jitter possible max
+      signal: new AbortController().signal,
+    });
+    const elapsedMs = Date.now() - start;
+    // Sequential 32 x 30ms would take >= 960ms; pipelined finishes in ~40-500ms!
+    assert.equal(res.verified, true);
+    assert.ok(maxInFlight >= 16, `Expected pipelining >= 16, got ${maxInFlight}`);
+    assert.ok(elapsedMs < 800, `Expected pipelined speed < 800ms, got ${elapsedMs}ms`);
+    assert.ok(files.get('/srv/uploads/large.bin').equals(payload));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

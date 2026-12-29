@@ -82,7 +82,11 @@ async function openSocksSocket(proxyCfg, targetHost, targetPort, timeoutMs = 200
     timeout: timeoutMs,
   });
 
-  return info.socket;
+  const socket = info.socket;
+  if (socket && typeof socket.setNoDelay === 'function') {
+    socket.setNoDelay(true);
+  }
+  return socket;
 }
 
 function connectSshClient(config, { hostKeyCheck } = {}) {

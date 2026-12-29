@@ -386,6 +386,7 @@ async function renderPrivacyPreview(weight) {
   $('priv-metrics-grid').innerHTML = `
     <div><span>Cifrados SSH:</span> <strong>${p.strictCiphers ? 'AEAD Estricto (AES-256-GCM / AES-128-GCM)' : 'Endurecido (AES-GCM / AES-CTR)'}</strong></div>
     <div><span>Subidas paralelas:</span> <strong>${p.maxConcurrentUploads} archivo(s)</strong></div>
+    <div><span>Pipeline SFTP:</span> <strong>${p.sftpInFlight || 32} bloques en paralelo</strong></div>
     <div><span>Tamaño de bloque:</span> <strong>${Math.round(p.chunkMinBytes / 1024)}–${Math.round(p.chunkMaxBytes / 1024)} KB</strong></div>
     <div><span>Jitter inicial:</span> <strong>${p.jitterMinMs}–${p.jitterMaxMs} ms</strong></div>
     <div><span>Archivo temporal:</span> <strong>${p.randomizeTempName ? '.up_<hash>.part aleatorio' : 'Nombre .part normal'}</strong></div>
