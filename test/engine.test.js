@@ -14,7 +14,7 @@ const {
 } = require('../desktop/engine/privacyProfile');
 const { Store, detectCategory } = require('../desktop/engine/store');
 const { FolderWatcher, parseIgnoreExtensions, shouldIgnoreFile } = require('../desktop/engine/folderWatcher');
-const { buildRemotePaths, buildSegmentSnapshot } = require('../desktop/engine/sftpUploader');
+const { buildRemotePaths, buildSegmentSnapshot, uploadFileViaSftp } = require('../desktop/engine/sftpUploader');
 const { normalizeRemotePath } = require('../desktop/engine/sshTransport');
 const SpeedLimiter = require('../desktop/engine/speedLimiter');
 
@@ -158,4 +158,80 @@ test('SpeedLimiter allows unlimited mode instantly', async () => {
   const start = Date.now();
   await lim.consume(1024 * 1024);
   assert.ok(Date.now() - start < 100);
+});
+
+test('uploadFileViaSftp uses deterministic open/write/close/stat/rename', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'streamup-sftp-'));
+  const localFile = path.join(tmpDir, 'sample.mp4');
+  const payload = Buffer.alloc(150 * 1024, 0x42);
+  fs.writeFileSync(localFile, payload);
+
+  const calls = [];
+  const files = new Map();
+  let handleCounter = 1;
+  const mockSftp = {
+    stat(p, cb) {
+      calls.push(`stat:${path.posix.basename(p)}`);
+      if (p === '/srv' || p === '/srv/uploads') return cb(null, { size: 0 });
+      if (files.has(p)) return cb(null, { size: files.get(p).length });
+      cb(new Error('ENOENT'));
+    },
+    mkdir(p, cb) {
+      calls.push(`mkdir:${p}`);
+      cb(null);
+    },
+    open(p, flags, mode, cb) {
+      calls.push(`open:${flags}`);
+      if (flags === 'w') files.set(p, Buffer.alloc(0));
+      cb(null, { id: handleCounter++, path: p });
+    },
+    write(handle, buf, off, len, pos, cb) {
+      calls.push('write');
+      const cur = files.get(handle.path) || Buffer.alloc(0);
+      const next = Buffer.alloc(Math.max(cur.length, pos + len));
+      cur.copy(next);
+      buf.copy(next, pos, off, off + len);
+      files.set(handle.path, next);
+      cb(null);
+    },
+    close(handle, cb) {
+      calls.push('close');
+      cb(null);
+    },
+    rename(oldP, newP, cb) {
+      calls.push('rename');
+      files.set(newP, files.get(oldP));
+      files.delete(oldP);
+      cb(null);
+    },
+    unlink(p, cb) {
+      files.delete(p);
+      cb(null);
+    },
+  };
+
+  try {
+    const item = {
+      filename: 'sample.mp4',
+      localPath: localFile,
+      relativePath: 'sample.mp4',
+      remoteBaseDir: '/srv/uploads',
+      tempRemoteName: '',
+    };
+    const res = await uploadFileViaSftp({
+      sftp: mockSftp,
+      item,
+      settings: { anonymityWeight: 20 }, // 0 jitter for fast deterministic test
+      signal: new AbortController().signal,
+    });
+    assert.equal(res.verified, true);
+    assert.equal(res.size, payload.length);
+    assert.equal(files.get('/srv/uploads/sample.mp4').length, payload.length);
+    assert.equal(item.tempRemoteName, '');
+    assert.ok(calls.includes('open:w'));
+    assert.ok(calls.includes('close'));
+    assert.ok(calls.includes('rename'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

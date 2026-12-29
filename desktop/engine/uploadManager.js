@@ -469,6 +469,7 @@ class UploadManager extends EventEmitter {
         item.phase = `Enviando vía ${sess.transportLabel}...`;
         this.emit('upload-updated', item);
 
+        let tempSaved = Boolean(item.tempRemoteName);
         await uploadFileViaSftp({
           sftp: sess.sftp,
           item,
@@ -477,6 +478,10 @@ class UploadManager extends EventEmitter {
           itemLimiter,
           signal: ctrl.signal,
           onProgress: (updated, deltaBytes) => {
+            if (!tempSaved && updated.tempRemoteName) {
+              tempSaved = true;
+              this.store.saveUploads();
+            }
             if (deltaBytes) this.store.recordUsageBytes(deltaBytes);
             this.emit('upload-progress', updated);
           },

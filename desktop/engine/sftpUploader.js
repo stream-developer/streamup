@@ -54,16 +54,46 @@ function buildRemotePaths(item, profile) {
   return { remoteDir, finalPath, tempPath, tempName };
 }
 
-function openRemoteWriteStream(sftp, remotePath, flags, mode) {
-  return sftp.createWriteStream(remotePath, {
-    flags,
-    mode: mode || 0o644,
-    autoClose: true,
+function withTimeout(promise, ms, label) {
+  let timer = null;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`Tiempo de espera agotado: ${label}`)), ms);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+function sftpOpen(sftp, remotePath, flags, mode = 0o644) {
+  return new Promise((resolve, reject) => {
+    sftp.open(remotePath, flags, mode, (err, handle) => {
+      if (err) return reject(err);
+      resolve(handle);
+    });
+  });
+}
+
+function sftpWriteChunk(sftp, handle, buffer, offset, length, position) {
+  return new Promise((resolve, reject) => {
+    sftp.write(handle, buffer, offset, length, position, (err) => {
+      if (err) return reject(err);
+      resolve();
+    });
+  });
+}
+
+function sftpClose(sftp, handle) {
+  return new Promise((resolve, reject) => {
+    sftp.close(handle, (err) => {
+      if (err) return reject(err);
+      resolve();
+    });
   });
 }
 
 /**
- * Uploads a single local file via an active SFTP handle.
+ * Uploads a single local file via explicit SFTP open/write/close handle calls.
+ * Deterministic ACK per chunk avoids ssh2 WriteStream.end() hangs at 100%.
  */
 async function uploadFileViaSftp({
   sftp,
@@ -97,19 +127,19 @@ async function uploadFileViaSftp({
 
   item.phase = 'Preparando carpeta remota...';
   if (onProgress) onProgress(item);
-  await ensureRemoteDir(sftp, remoteDir);
+  await withTimeout(ensureRemoteDir(sftp, remoteDir), 30000, 'preparar carpeta remota');
 
   // Check for existing partial remote upload to resume seamlessly
   let offset = 0;
   try {
-    const rStat = await sftpStat(sftp, tempPath);
+    const rStat = await withTimeout(sftpStat(sftp, tempPath), 20000, 'consultar .part remoto');
     if (rStat && Number.isFinite(rStat.size)) {
       if (rStat.size > 0 && rStat.size < totalSize) {
         offset = rStat.size;
       } else if (rStat.size === totalSize && totalSize > 0) {
         offset = totalSize;
       } else if (rStat.size > totalSize) {
-        await sftpUnlink(sftp, tempPath).catch(() => {});
+        await withTimeout(sftpUnlink(sftp, tempPath), 20000, 'limpiar .part corrupto').catch(() => {});
         offset = 0;
       }
     }
@@ -126,13 +156,7 @@ async function uploadFileViaSftp({
     if (onProgress) onProgress(item);
 
     const flags = offset > 0 ? 'r+' : 'w';
-    const ws = sftp.createWriteStream(tempPath, {
-      flags,
-      start: offset > 0 ? offset : undefined,
-      mode: 0o644,
-      autoClose: true,
-    });
-
+    const remoteHandle = await withTimeout(sftpOpen(sftp, tempPath, flags, 0o644), 30000, 'abrir archivo remoto');
     const fd = fs.openSync(localPath, 'r');
     let sent = offset;
     let speedBytes = 0;
@@ -145,7 +169,10 @@ async function uploadFileViaSftp({
           throw new Error('Aborted');
         }
 
-        const chunkCap = pickChunkSize(profile);
+        // OpenSSH max standard SFTP write packet payload is 32KB-64KB;
+        // we read a dynamic chunk per profile and slice cleanly up to 32KB per ACKed frame
+        // (or use sftp.write with exact byte offset position).
+        const chunkCap = Math.min(pickChunkSize(profile), 64 * 1024);
         const remaining = totalSize - sent;
         const toRead = totalSize === 0 ? 0 : Math.min(chunkCap, remaining);
 
@@ -154,25 +181,15 @@ async function uploadFileViaSftp({
         const buf = Buffer.allocUnsafe(toRead);
         const bytesRead = fs.readSync(fd, buf, 0, toRead, sent);
         if (bytesRead <= 0) break;
-        const slice = bytesRead === buf.length ? buf : buf.subarray(0, bytesRead);
 
         if (globalLimiter) await globalLimiter.consume(bytesRead, signal);
         if (itemLimiter) await itemLimiter.consume(bytesRead, signal);
 
-        await new Promise((resolve, reject) => {
-          const onError = (err) => reject(err);
-          ws.once('error', onError);
-          const ok = ws.write(slice, (err) => {
-            ws.removeListener('error', onError);
-            if (err) return reject(err);
-            resolve();
-          });
-          if (!ok) {
-            ws.once('drain', () => {
-              ws.removeListener('error', onError);
-            });
-          }
-        });
+        await withTimeout(
+          sftpWriteChunk(sftp, remoteHandle, buf, 0, bytesRead, sent),
+          45000,
+          'escribir bloque SFTP'
+        );
 
         sent += bytesRead;
         speedBytes += bytesRead;
@@ -194,35 +211,31 @@ async function uploadFileViaSftp({
           if (onProgress) onProgress(item, bytesRead);
         }
       }
-
-      await new Promise((resolve, reject) => {
-        ws.once('error', reject);
-        ws.end(() => resolve());
-      });
-    } catch (err) {
-      try { ws.destroy(); } catch {}
-      throw err;
     } finally {
       try { fs.closeSync(fd); } catch {}
+      await withTimeout(sftpClose(sftp, remoteHandle), 30000, 'cerrar archivo remoto').catch(() => {});
     }
   }
 
   // Verify remote temporary file size before atomic rename
+  item.status = 'Verifying';
+  item.speed = 0;
+  item.eta = 0;
   item.phase = 'Verificando integridad remota...';
   if (onProgress) onProgress(item);
-  const verifyStat = await sftpStat(sftp, tempPath);
+  const verifyStat = await withTimeout(sftpStat(sftp, tempPath), 30000, 'verificar tamaño remoto');
   if (verifyStat.size !== totalSize) {
     throw new Error(`Tamaño remoto inconsistente (${verifyStat.size} != ${totalSize})`);
   }
 
   // Replace existing destination safely if needed, then atomic rename
-  item.phase = 'Finalizando archivo (rename atómico)...';
+  item.phase = 'Renombrando archivo final...';
   if (onProgress) onProgress(item);
   try {
-    await sftpRename(sftp, tempPath, finalPath);
+    await withTimeout(sftpRename(sftp, tempPath, finalPath), 30000, 'renombrar archivo remoto');
   } catch {
-    await sftpUnlink(sftp, finalPath).catch(() => {});
-    await sftpRename(sftp, tempPath, finalPath);
+    await withTimeout(sftpUnlink(sftp, finalPath), 20000, 'reemplazar archivo destino').catch(() => {});
+    await withTimeout(sftpRename(sftp, tempPath, finalPath), 30000, 'renombrar archivo remoto');
   }
 
   // Note: When profile.stripTimestamps is true (default at 60/40), we intentionally

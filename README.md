@@ -10,10 +10,10 @@ Descarga directamente el ejecutable o paquete para tu sistema operativo **(no ne
 
 | Sistema operativo | Formato | Descarga directa |
 | --- | --- | --- |
-| **Windows 10 / 11** (`32` y `64` bits) | Instalador universal `.exe` (`NSIS`) | [Descargar StreamUP-Setup-1.0.0-Win10-Win11-x86-x64.exe](https://github.com/stream-developer/streamup/releases/latest/download/StreamUP-Setup-1.0.0-Win10-Win11-x86-x64.exe) |
-| **Linux** (Ubuntu, Debian, Mint, Pop!_OS) | Paquete `.deb` (`amd64`) | [Descargar StreamUP-1.0.0-amd64.deb](https://github.com/stream-developer/streamup/releases/latest/download/StreamUP-1.0.0-amd64.deb) |
-| **Linux** (Portable universal, cualquier distro) | `.AppImage` (`x86_64`) | [Descargar StreamUP-1.0.0-x86_64.AppImage](https://github.com/stream-developer/streamup/releases/latest/download/StreamUP-1.0.0-x86_64.AppImage) |
-| **Linux** (Fedora, RHEL, openSUSE) | Paquete `.rpm` (`x86_64`) | [Descargar StreamUP-1.0.0-x86_64.rpm](https://github.com/stream-developer/streamup/releases/latest/download/StreamUP-1.0.0-x86_64.rpm) |
+| **Windows 10 / 11** (`32` y `64` bits) | Instalador universal `.exe` (`NSIS`) | [Descargar StreamUP-Setup-1.0.1-Win10-Win11-x86-x64.exe](https://github.com/stream-developer/streamup/releases/latest/download/StreamUP-Setup-1.0.1-Win10-Win11-x86-x64.exe) |
+| **Linux** (Ubuntu, Debian, Mint, Pop!_OS) | Paquete `.deb` (`amd64`) | [Descargar StreamUP-1.0.1-amd64.deb](https://github.com/stream-developer/streamup/releases/latest/download/StreamUP-1.0.1-amd64.deb) |
+| **Linux** (Portable universal, cualquier distro) | `.AppImage` (`x86_64`) | [Descargar StreamUP-1.0.1-x86_64.AppImage](https://github.com/stream-developer/streamup/releases/latest/download/StreamUP-1.0.1-x86_64.AppImage) |
+| **Linux** (Fedora, RHEL, openSUSE) | Paquete `.rpm` (`x86_64`) | [Descargar StreamUP-1.0.1-x86_64.rpm](https://github.com/stream-developer/streamup/releases/latest/download/StreamUP-1.0.1-x86_64.rpm) |
 
 Ver todos los lanzamientos: **[Releases de StreamUP](https://github.com/stream-developer/streamup/releases/latest)**
 
