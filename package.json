@@ -7,7 +7,7 @@
     "name": "StreamUP Contributors",
     "email": "streamup@users.noreply.github.com"
   },
-  "homepage": "https://github.com/cinitechshop/streamup",
+  "homepage": "https://github.com/stream-developer/streamup",
   "main": "desktop/main.js",
   "scripts": {
     "start": "electron .",
