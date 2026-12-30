@@ -599,6 +599,21 @@
             <div class="priv-metrics" id="priv-metrics-grid"></div>
           </div>
 
+          <div class="grid-3" style="margin-top:10px;">
+            <div>
+              <label>Subidas simultáneas (1–10, estilo FileZilla):</label>
+              <input type="number" id="opt-max-simultaneous" min="1" max="10" value="1" />
+            </div>
+            <div>
+              <label>Reintentos automáticos:</label>
+              <input type="number" id="opt-max-retries" min="0" max="99" value="5" />
+            </div>
+            <div>
+              <label>Espera entre reintentos (seg):</label>
+              <input type="number" id="opt-retry-interval" min="1" max="300" value="5" />
+            </div>
+          </div>
+
           <div class="grid-2" style="margin-top:10px;">
             <div>
               <label>Límite global de velocidad (KB/s, 0 = ilimitado):</label>

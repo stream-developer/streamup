@@ -61,7 +61,7 @@ function formatDate(ts) {
 function translateStatus(item) {
   if (item.status === 'Complete') return 'Completado';
   if (item.status === 'Paused') return 'Pausado';
-  if (item.status === 'Queued') return 'En cola';
+  if (item.status === 'Queued') return item.phase && item.phase.startsWith('Reintento') ? item.phase : 'En cola';
   if (item.status === 'Connecting') return 'Conectando...';
   if (item.status === 'Verifying') return 'Verificando...';
   if (item.status === 'Error') return `Error: ${item.error || 'fallo'}`;
@@ -211,8 +211,10 @@ function renderTable() {
     tbody.appendChild(tr);
   }
 
-  const activeCount = state.uploads.filter((u) => u.status === 'Uploading' || u.status === 'Connecting').length;
-  $('status-summary').textContent = `${list.length} elemento(s) · ${activeCount} activa(s)`;
+  const activeCount = state.uploads.filter((u) => u.status === 'Uploading' || u.status === 'Connecting' || u.status === 'Verifying').length;
+  const queuedCount = state.uploads.filter((u) => u.status === 'Queued').length;
+  const maxSim = state.settings.maxSimultaneousUploads || 1;
+  $('status-summary').textContent = `${list.length} elemento(s) · ${activeCount}/${maxSim} activa(s) · ${queuedCount} en cola`;
   $('status-speed').textContent = `Velocidad total: ${formatSpeed(totalSpeed) || '0 KB/s'}`;
 
   if (state.statusModalId) {
@@ -477,6 +479,9 @@ function openOptionsModal(initialTab = 'opt-tab-ssh') {
 
   const anonWeight = Number.isFinite(Number(s.anonymityWeight)) ? Number(s.anonymityWeight) : 60;
   $('opt-anon-slider').value = String(anonWeight);
+  $('opt-max-simultaneous').value = s.maxSimultaneousUploads || 1;
+  $('opt-max-retries').value = s.maxRetries ?? 5;
+  $('opt-retry-interval').value = s.retryIntervalSec ?? 5;
   $('opt-speed').value = s.globalSpeedLimitKbps || 0;
   $('opt-theme').value = s.theme || 'dark';
   $('opt-prevent-sleep').checked = s.preventSleep !== false;
@@ -525,6 +530,9 @@ function collectOptionsPatch() {
     folderRules: state.tempRules.filter((r) => r.sourceDir && r.remoteDestDir),
 
     anonymityWeight: Number($('opt-anon-slider').value),
+    maxSimultaneousUploads: Math.max(1, Math.min(10, Number($('opt-max-simultaneous').value) || 1)),
+    maxRetries: Math.max(0, Math.min(99, Number($('opt-max-retries').value) || 0)),
+    retryIntervalSec: Math.max(1, Math.min(300, Number($('opt-retry-interval').value) || 5)),
     globalSpeedLimitKbps: Math.max(0, Number($('opt-speed').value) || 0),
     theme: $('opt-theme').value,
     preventSleep: $('opt-prevent-sleep').checked,
@@ -943,10 +951,20 @@ function bindEvents() {
     else state.uploads.unshift(item);
     renderTable();
   });
+  let progressRenderScheduled = false;
+  const scheduleProgressRender = () => {
+    if (progressRenderScheduled) return;
+    progressRenderScheduled = true;
+    setTimeout(() => {
+      progressRenderScheduled = false;
+      renderTable();
+    }, 150);
+  };
+
   window.streamup.onUploadProgress((item) => {
     const idx = state.uploads.findIndex((u) => u.id === item.id);
     if (idx !== -1) state.uploads[idx] = item;
-    renderTable();
+    scheduleProgressRender();
   });
   window.streamup.onUploadRemoved((id) => {
     state.uploads = state.uploads.filter((u) => u.id !== id);

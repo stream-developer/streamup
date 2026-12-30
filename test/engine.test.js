@@ -16,6 +16,7 @@ const { Store, detectCategory } = require('../desktop/engine/store');
 const { FolderWatcher, parseIgnoreExtensions, shouldIgnoreFile } = require('../desktop/engine/folderWatcher');
 const { buildRemotePaths, buildSegmentSnapshot, uploadFileViaSftp } = require('../desktop/engine/sftpUploader');
 const { normalizeRemotePath } = require('../desktop/engine/sshTransport');
+const { UploadManager } = require('../desktop/engine/uploadManager');
 const SpeedLimiter = require('../desktop/engine/speedLimiter');
 
 test('resolvePrivacyProfile defaults to 60% anonymity / 40% speed', () => {
@@ -300,6 +301,73 @@ test('uploadFileViaSftp pipelines concurrent writes with byte-for-byte integrity
     assert.ok(elapsedMs < 800, `Expected pipelined speed < 800ms, got ${elapsedMs}ms`);
     assert.ok(files.get('/srv/uploads/large.bin').equals(payload));
   } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('UploadManager enforces FileZilla-style maxSimultaneousUploads=1 with dedicated sessions', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'streamup-queue-'));
+  const dataDir = path.join(tmpDir, 'data');
+  const filePaths = [];
+  for (let i = 0; i < 5; i++) {
+    const fp = path.join(tmpDir, `video${i}.mp4`);
+    fs.writeFileSync(fp, `data-${i}`);
+    filePaths.push(fp);
+  }
+
+  const store = new Store(dataDir);
+  store.settings.maxSimultaneousUploads = 1;
+  store.settings.remoteDestDir = '/srv/uploads';
+  store.settings.maxRetries = 1;
+  store.settings.retryIntervalSec = 1;
+
+  let activeSessions = 0;
+  let maxActiveSessions = 0;
+  let totalSessionsOpened = 0;
+  let totalSessionsClosed = 0;
+
+  const um = new UploadManager(store, {
+    sessionFactory: async () => {
+      activeSessions++;
+      totalSessionsOpened++;
+      if (activeSessions > maxActiveSessions) maxActiveSessions = activeSessions;
+      return {
+        sftp: {},
+        transportLabel: 'Mock SFTP',
+        profile: resolvePrivacyProfile(60),
+        close: () => {
+          activeSessions--;
+          totalSessionsClosed++;
+        },
+      };
+    },
+    uploaderFn: async ({ item }) => {
+      await new Promise((r) => setTimeout(r, 25));
+      item.uploaded = item.totalSize;
+      return { remotePath: `/srv/uploads/${item.filename}`, size: item.totalSize, verified: true };
+    },
+  });
+
+  try {
+    // Enqueue 5 files immediately (just like FolderWatcher detecting 5 videos)
+    for (const fp of filePaths) {
+      um.addUpload({ localPath: fp, startNow: true });
+    }
+    assert.equal(um.activeControllers.size, 1);
+    assert.equal(store.uploads.filter((u) => u.status === 'Queued').length, 4);
+
+    // Wait for all 5 to complete sequentially
+    for (let i = 0; i < 60; i++) {
+      if (store.uploads.every((u) => u.status === 'Complete')) break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+
+    assert.equal(store.uploads.filter((u) => u.status === 'Complete').length, 5);
+    assert.equal(maxActiveSessions, 1);
+    assert.equal(totalSessionsOpened, 5);
+    assert.equal(totalSessionsClosed, 5);
+  } finally {
+    um.shutdown();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

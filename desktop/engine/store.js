@@ -23,8 +23,9 @@ function defaultSettings() {
     theme: 'dark',
     preventSleep: true,
     globalSpeedLimitKbps: 0,
+    maxSimultaneousUploads: 1, // FileZilla-style default (1-10) ideal for large videos
     maxRetries: 5,
-    retryIntervalSec: 10,
+    retryIntervalSec: 5,
     quotaEnabled: false,
     quotaMaxMb: 2048,
     quotaWindowHours: 5,
@@ -83,7 +84,7 @@ function defaultQueues() {
     {
       id: 'main',
       name: 'Cola principal de subida',
-      maxConcurrent: 2,
+      maxConcurrent: 1,
       mode: 'one-time',
       startOnStartup: false,
       startAtEnabled: false,

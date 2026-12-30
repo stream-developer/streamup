@@ -1,6 +1,10 @@
 /**
- * Upload manager coordinating queue processing, SSH session reuse with idle
- * disconnect, wake-lock hooks, post-upload actions, retries, and quota limits.
+ * Upload manager modeled after FileZilla's reliable SFTP queue architecture:
+ *   - Strict global simultaneous-transfer limit (default: 1, configurable 1-10)
+ *   - Dedicated SSH/SFTP session per active upload (no shared 2MB window deadlock,
+ *     isolated from the remote directory browsing session)
+ *   - Automatic retry with wait interval and gap-free resume on transient errors
+ *   - Wake-lock hooks, post-upload actions, quota limits, and clean shutdown
  */
 const fs = require('fs');
 const path = require('path');
@@ -17,7 +21,6 @@ function secureOverwriteAndDelete(filePath, passes = 1) {
   try {
     const stat = fs.statSync(filePath);
     if (stat.isFile() && stat.size > 0 && passes > 0 && stat.size <= 512 * 1024 * 1024) {
-      // Single-pass overwrite capped for huge multi-GB videos to keep SSD/HDD healthy
       const fd = fs.openSync(filePath, 'r+');
       try {
         const chunk = Buffer.alloc(64 * 1024);
@@ -39,18 +42,28 @@ function secureOverwriteAndDelete(filePath, passes = 1) {
   fs.unlinkSync(filePath);
 }
 
+function clampSimultaneous(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return 1;
+  return Math.max(1, Math.min(10, Math.round(n)));
+}
+
 class UploadManager extends EventEmitter {
-  constructor(store, { onPowerSaveChange } = {}) {
+  constructor(store, { onPowerSaveChange, sessionFactory, uploaderFn } = {}) {
     super();
     this.store = store;
     this.onPowerSaveChange = onPowerSaveChange || null;
+    this.sessionFactory = sessionFactory || createSftpSession;
+    this.uploaderFn = uploaderFn || uploadFileViaSftp;
     this.scheduler = null;
     this.globalLimiter = new SpeedLimiter((store.settings.globalSpeedLimitKbps || 0) * 1024);
     this.itemLimiters = new Map();
     this.activeControllers = new Map(); // id -> AbortController
-    this.session = null;
-    this.sessionPromise = null;
-    this.idleTimer = null;
+    this.retryTimers = new Map(); // id -> timeout handle
+    // Dedicated browsing session (isolated from active upload sessions, just like FileZilla)
+    this.browseSession = null;
+    this.browseSessionPromise = null;
+    this.browseIdleTimer = null;
   }
 
   attachScheduler(scheduler) {
@@ -65,9 +78,14 @@ class UploadManager extends EventEmitter {
     return this.store.uploads.find((u) => u.id === id) || null;
   }
 
+  getMaxSimultaneous() {
+    return clampSimultaneous(this.store.settings.maxSimultaneousUploads ?? 1);
+  }
+
   getSettings() {
     return {
       ...this.store.settings,
+      maxSimultaneousUploads: this.getMaxSimultaneous(),
       hasTargetPassword: this.store.hasSecret('target_password'),
       hasTargetPassphrase: this.store.hasSecret('target_passphrase'),
       hasJumpPassword: this.store.hasSecret('jump_password'),
@@ -79,7 +97,6 @@ class UploadManager extends EventEmitter {
 
   updateSettings(patch) {
     const cleanPatch = { ...patch };
-    // Never write raw secret fields into settings.json
     const secretFields = [
       ['targetPassword', 'target_password'],
       ['targetPassphrase', 'target_passphrase'],
@@ -103,14 +120,17 @@ class UploadManager extends EventEmitter {
     delete cleanPatch.hasSocksPassword;
     delete cleanPatch.privacyProfile;
 
-    // Close cached session if connection/security parameters changed
+    if (Object.prototype.hasOwnProperty.call(cleanPatch, 'maxSimultaneousUploads')) {
+      cleanPatch.maxSimultaneousUploads = clampSimultaneous(cleanPatch.maxSimultaneousUploads);
+    }
+
     const connKeys = [
       'transportMode', 'killSwitch', 'host', 'port', 'username', 'authMode', 'keyPath',
       'pinnedFingerprint', 'socksHost', 'socksPort', 'socksUser',
       'jumpHost', 'jumpPort', 'jumpUsername', 'jumpAuthMode', 'jumpKeyPath',
       'jumpViaSocks5', 'jumpPinnedFingerprint', 'anonymityWeight',
     ];
-    const mustResetSession = connKeys.some((k) => Object.prototype.hasOwnProperty.call(cleanPatch, k));
+    const mustResetBrowse = connKeys.some((k) => Object.prototype.hasOwnProperty.call(cleanPatch, k));
 
     Object.assign(this.store.settings, cleanPatch);
     this.store.saveSettings();
@@ -118,8 +138,11 @@ class UploadManager extends EventEmitter {
     if (Object.prototype.hasOwnProperty.call(cleanPatch, 'globalSpeedLimitKbps')) {
       this.globalLimiter.setLimit((Number(cleanPatch.globalSpeedLimitKbps) || 0) * 1024);
     }
-    if (mustResetSession) {
-      this.closeSession();
+    if (mustResetBrowse) {
+      this.closeBrowseSession();
+    }
+    if (Object.prototype.hasOwnProperty.call(cleanPatch, 'maxSimultaneousUploads')) {
+      this.processAllQueues();
     }
 
     return this.getSettings();
@@ -148,70 +171,80 @@ class UploadManager extends EventEmitter {
     this.onPowerSaveChange(shouldHold);
   }
 
-  _scheduleIdleDisconnect() {
-    if (this.idleTimer) clearTimeout(this.idleTimer);
-    if (this.activeControllers.size > 0 || !this.session) return;
+  _scheduleBrowseIdleDisconnect() {
+    if (this.browseIdleTimer) clearTimeout(this.browseIdleTimer);
+    if (!this.browseSession) return;
     const profile = resolvePrivacyProfile(this.store.settings.anonymityWeight);
     const delay = profile.idleDisconnectMs || 15000;
-    this.idleTimer = setTimeout(() => {
-      if (this.activeControllers.size === 0) {
-        this.closeSession();
-      }
+    this.browseIdleTimer = setTimeout(() => {
+      this.closeBrowseSession();
     }, delay);
   }
 
-  closeSession() {
-    if (this.idleTimer) {
-      clearTimeout(this.idleTimer);
-      this.idleTimer = null;
+  closeBrowseSession() {
+    if (this.browseIdleTimer) {
+      clearTimeout(this.browseIdleTimer);
+      this.browseIdleTimer = null;
     }
-    if (this.session) {
-      try { this.session.close(); } catch {}
-      this.session = null;
+    if (this.browseSession) {
+      try { this.browseSession.close(); } catch {}
+      this.browseSession = null;
     }
-    this.sessionPromise = null;
+    this.browseSessionPromise = null;
   }
 
-  async _getSession() {
-    if (this.idleTimer) {
-      clearTimeout(this.idleTimer);
-      this.idleTimer = null;
-    }
-    if (this.session) return this.session;
-    if (this.sessionPromise) return this.sessionPromise;
+  closeSession() {
+    this.closeBrowseSession();
+  }
 
-    this.sessionPromise = createSftpSession({
+  _onFingerprint(role, fp) {
+    if (role === 'target' && !this.store.settings.pinnedFingerprint) {
+      this.store.settings.pinnedFingerprint = fp;
+      this.store.saveSettings();
+      this.emit('settings-updated', this.getSettings());
+    } else if (role === 'jump' && !this.store.settings.jumpPinnedFingerprint) {
+      this.store.settings.jumpPinnedFingerprint = fp;
+      this.store.saveSettings();
+      this.emit('settings-updated', this.getSettings());
+    }
+  }
+
+  async _openDedicatedSession() {
+    return this.sessionFactory({
       settings: this.store.settings,
       secretResolver: (scope) => this.store.getSecretsForScope(scope),
-      onFingerprintObserved: (role, fp) => {
-        if (role === 'target' && !this.store.settings.pinnedFingerprint) {
-          this.store.settings.pinnedFingerprint = fp;
-          this.store.saveSettings();
-          this.emit('settings-updated', this.getSettings());
-        } else if (role === 'jump' && !this.store.settings.jumpPinnedFingerprint) {
-          this.store.settings.jumpPinnedFingerprint = fp;
-          this.store.saveSettings();
-          this.emit('settings-updated', this.getSettings());
-        }
-      },
-    })
+      onFingerprintObserved: (role, fp) => this._onFingerprint(role, fp),
+    });
+  }
+
+  async _getBrowseSession() {
+    if (this.browseIdleTimer) {
+      clearTimeout(this.browseIdleTimer);
+      this.browseIdleTimer = null;
+    }
+    if (this.browseSession) return this.browseSession;
+    if (this.browseSessionPromise) return this.browseSessionPromise;
+
+    this.browseSessionPromise = this._openDedicatedSession()
       .then((sess) => {
-        this.session = sess;
-        this.sessionPromise = null;
-        sess.sshClient.on('close', () => {
-          if (this.session === sess) this.session = null;
-        });
-        sess.sshClient.on('error', () => {
-          if (this.session === sess) this.session = null;
-        });
+        this.browseSession = sess;
+        this.browseSessionPromise = null;
+        if (sess.sshClient) {
+          sess.sshClient.on('close', () => {
+            if (this.browseSession === sess) this.browseSession = null;
+          });
+          sess.sshClient.on('error', () => {
+            if (this.browseSession === sess) this.browseSession = null;
+          });
+        }
         return sess;
       })
       .catch((err) => {
-        this.sessionPromise = null;
+        this.browseSessionPromise = null;
         throw err;
       });
 
-    return this.sessionPromise;
+    return this.browseSessionPromise;
   }
 
   async testConnection(overrideSettings = null) {
@@ -239,7 +272,7 @@ class UploadManager extends EventEmitter {
       return base;
     };
 
-    const sess = await createSftpSession({
+    const sess = await this.sessionFactory({
       settings: cfg,
       secretResolver: tempSecretResolver,
     });
@@ -268,7 +301,7 @@ class UploadManager extends EventEmitter {
   }
 
   async listRemoteDir(remoteDir) {
-    const sess = await this._getSession();
+    const sess = await this._getBrowseSession();
     try {
       const list = await sftpReaddir(sess.sftp, remoteDir || '/');
       return list
@@ -280,17 +313,17 @@ class UploadManager extends EventEmitter {
         }))
         .sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name));
     } finally {
-      this._scheduleIdleDisconnect();
+      this._scheduleBrowseIdleDisconnect();
     }
   }
 
   async createRemoteDir(remoteDir) {
-    const sess = await this._getSession();
+    const sess = await this._getBrowseSession();
     try {
       await ensureRemoteDir(sess.sftp, remoteDir);
       return true;
     } finally {
-      this._scheduleIdleDisconnect();
+      this._scheduleBrowseIdleDisconnect();
     }
   }
 
@@ -311,13 +344,16 @@ class UploadManager extends EventEmitter {
       throw new Error('La ruta indicada no es un archivo');
     }
 
-    // Deduplicate active entries for the exact same localPath
     const existing = this.store.uploads.find(
       (u) => u.localPath === localPath && u.status !== 'Complete'
     );
     if (existing) {
-      if (startNow && existing.status !== 'Uploading') {
-        this.startUpload(existing.id);
+      if (startNow && existing.status !== 'Uploading' && existing.status !== 'Connecting') {
+        existing.status = 'Queued';
+        existing.phase = 'En cola';
+        this.store.saveUploads();
+        this.emit('upload-updated', existing);
+        this.processQueue(existing.queueId);
       }
       return existing;
     }
@@ -335,6 +371,7 @@ class UploadManager extends EventEmitter {
       remoteBaseDir: destBase,
       remotePath: '',
       tempRemoteName: '',
+      resumeOffset: 0,
       ruleName: ruleName || 'Manual',
       category: category || detectCategory(filename),
       queueId,
@@ -342,8 +379,8 @@ class UploadManager extends EventEmitter {
       uploaded: 0,
       speed: 0,
       eta: 0,
-      status: 'Queued',
-      phase: 'En cola',
+      status: startNow ? 'Queued' : 'Paused',
+      phase: startNow ? 'En cola' : 'Pausado',
       error: '',
       resumeSupported: true,
       speedLimitKbps: 0,
@@ -354,12 +391,13 @@ class UploadManager extends EventEmitter {
       shutdownWhenDone: false,
     };
 
-    this.store.uploads.unshift(rec);
+    this.store.uploads.push(rec);
     this.store.saveUploads();
     this.emit('upload-added', rec);
 
+    // Always honor maxSimultaneousUploads via processQueue (never start all at once!)
     if (startNow) {
-      this.startUpload(rec.id);
+      this.processQueue(queueId);
     }
     return rec;
   }
@@ -375,7 +413,16 @@ class UploadManager extends EventEmitter {
     return item;
   }
 
+  _clearRetryTimer(id) {
+    const t = this.retryTimers.get(id);
+    if (t) {
+      clearTimeout(t);
+      this.retryTimers.delete(id);
+    }
+  }
+
   pauseUpload(id) {
+    this._clearRetryTimer(id);
     const item = this.getUpload(id);
     if (!item) return null;
     const ctrl = this.activeControllers.get(id);
@@ -391,22 +438,44 @@ class UploadManager extends EventEmitter {
       this.emit('upload-updated', item);
     }
     this._updateWakeLock();
-    this._scheduleIdleDisconnect();
+    // Free slot for next queued file
+    this.processAllQueues();
     return item;
   }
 
   pauseAll() {
     for (const u of this.store.uploads) {
-      if (u.status === 'Uploading' || u.status === 'Connecting' || u.status === 'Queued') {
-        this.pauseUpload(u.id);
+      if (
+        u.status === 'Uploading' ||
+        u.status === 'Connecting' ||
+        u.status === 'Verifying' ||
+        u.status === 'Queued'
+      ) {
+        this._clearRetryTimer(u.id);
+        const ctrl = this.activeControllers.get(u.id);
+        if (ctrl) {
+          ctrl.abort();
+          this.activeControllers.delete(u.id);
+        }
+        u.status = 'Paused';
+        u.speed = 0;
+        u.phase = 'Pausado';
+        this.emit('upload-updated', u);
       }
     }
+    this.store.saveUploads();
+    this._updateWakeLock();
   }
 
   deleteUpload(id, deleteLocalFile = false) {
-    this.pauseUpload(id);
+    this._clearRetryTimer(id);
     const item = this.getUpload(id);
     if (!item) return false;
+    const ctrl = this.activeControllers.get(id);
+    if (ctrl) {
+      ctrl.abort();
+      this.activeControllers.delete(id);
+    }
     if (deleteLocalFile && item.localPath && fs.existsSync(item.localPath)) {
       try {
         if (this.store.settings.secureDelete) {
@@ -420,6 +489,8 @@ class UploadManager extends EventEmitter {
     this.itemLimiters.delete(id);
     this.store.saveUploads();
     this.emit('upload-removed', id);
+    this._updateWakeLock();
+    this.processAllQueues();
     return true;
   }
 
@@ -433,9 +504,13 @@ class UploadManager extends EventEmitter {
     this.store.saveUploads();
   }
 
-  async startUpload(id) {
+  /**
+   * Starts an upload if a global slot is free; otherwise enqueues it cleanly.
+   */
+  startUpload(id, { bypassLimit = false } = {}) {
     const item = this.getUpload(id);
     if (!item || item.status === 'Complete' || this.activeControllers.has(id)) return item;
+    this._clearRetryTimer(id);
 
     const quota = this.getQuotaStatus();
     if (quota.exceeded) {
@@ -446,13 +521,30 @@ class UploadManager extends EventEmitter {
       return item;
     }
 
+    const maxGlobal = this.getMaxSimultaneous();
+    if (!bypassLimit && this.activeControllers.size >= maxGlobal) {
+      item.status = 'Queued';
+      item.phase = `En cola (límite: ${maxGlobal} simultánea(s))`;
+      item.speed = 0;
+      item.eta = 0;
+      this.store.saveUploads();
+      this.emit('upload-updated', item);
+      return item;
+    }
+
+    this._launchUploadWorker(item);
+    return item;
+  }
+
+  _launchUploadWorker(item) {
+    const id = item.id;
     const ctrl = new AbortController();
     this.activeControllers.set(id, ctrl);
     this._updateWakeLock();
 
     item.status = 'Connecting';
     item.error = '';
-    item.phase = 'Abriendo túnel SSH/SFTP...';
+    item.phase = 'Abriendo sesión SSH dedicada...';
     item.lastTryAt = Date.now();
     this.store.saveUploads();
     this.emit('upload-updated', item);
@@ -461,17 +553,18 @@ class UploadManager extends EventEmitter {
     this.itemLimiters.set(id, itemLimiter);
 
     (async () => {
+      let dedicatedSession = null;
       try {
-        const sess = await this._getSession();
+        dedicatedSession = await this._openDedicatedSession();
         if (ctrl.signal.aborted) throw new Error('Aborted');
 
         item.status = 'Uploading';
-        item.phase = `Enviando vía ${sess.transportLabel}...`;
+        item.phase = `Enviando vía ${dedicatedSession.transportLabel}...`;
         this.emit('upload-updated', item);
 
         let tempSaved = Boolean(item.tempRemoteName);
-        await uploadFileViaSftp({
-          sftp: sess.sftp,
+        await this.uploaderFn({
+          sftp: dedicatedSession.sftp,
           item,
           settings: this.store.settings,
           globalLimiter: this.globalLimiter,
@@ -491,6 +584,7 @@ class UploadManager extends EventEmitter {
         item.phase = 'Completado y verificado';
         item.speed = 0;
         item.eta = 0;
+        item.retries = 0;
         this.store.saveUsage();
         this.store.saveUploads();
         this.emit('upload-updated', item);
@@ -510,24 +604,46 @@ class UploadManager extends EventEmitter {
             this.emit('upload-updated', item);
           }
         } else {
-          item.status = 'Error';
-          item.error = this._sanitizeMsg(err.message);
-          item.phase = 'Error';
-          item.speed = 0;
-          this.store.saveUploads();
-          this.emit('upload-updated', item);
-          // Reset cached SSH session on transport errors
-          this.closeSession();
+          const maxRetries = Math.max(0, Number(this.store.settings.maxRetries ?? 5));
+          const retryDelaySec = Math.max(1, Number(this.store.settings.retryIntervalSec ?? 5));
+          const sanitized = this._sanitizeMsg(err.message);
+
+          if ((item.retries || 0) < maxRetries) {
+            item.retries = (item.retries || 0) + 1;
+            item.status = 'Queued';
+            item.speed = 0;
+            item.eta = 0;
+            item.error = sanitized;
+            item.phase = `Reintento ${item.retries}/${maxRetries} en ${retryDelaySec}s...`;
+            this.store.saveUploads();
+            this.emit('upload-updated', item);
+
+            const t = setTimeout(() => {
+              this.retryTimers.delete(id);
+              const stillThere = this.getUpload(id);
+              if (stillThere && stillThere.status === 'Queued') {
+                this.processQueue(stillThere.queueId);
+              }
+            }, retryDelaySec * 1000);
+            this.retryTimers.set(id, t);
+          } else {
+            item.status = 'Error';
+            item.error = sanitized;
+            item.phase = 'Error';
+            item.speed = 0;
+            this.store.saveUploads();
+            this.emit('upload-updated', item);
+          }
         }
       } finally {
+        if (dedicatedSession) {
+          try { dedicatedSession.close(); } catch {}
+        }
         this.activeControllers.delete(id);
         this._updateWakeLock();
-        this._scheduleIdleDisconnect();
-        this.processQueue(item.queueId);
+        this.processAllQueues();
       }
     })();
-
-    return item;
   }
 
   _runPostUploadAction(item) {
@@ -554,29 +670,48 @@ class UploadManager extends EventEmitter {
     }
   }
 
+  processAllQueues() {
+    const maxGlobal = this.getMaxSimultaneous();
+    while (this.activeControllers.size < maxGlobal) {
+      const next = this.store.uploads.find((u) => {
+        if (this.activeControllers.has(u.id)) return false;
+        if (this.retryTimers.has(u.id)) return false;
+        if (u.status === 'Queued') return true;
+        const q = this.store.queues.find((item) => item.id === u.queueId);
+        return Boolean(q && q.running && u.status === 'Paused');
+      });
+      if (!next) break;
+      this.startUpload(next.id, { bypassLimit: true });
+    }
+  }
+
   processQueue(queueId = 'main') {
-    const profile = resolvePrivacyProfile(this.store.settings.anonymityWeight);
+    const maxGlobal = this.getMaxSimultaneous();
     const q = this.store.queues.find((item) => item.id === queueId);
-    const maxConcurrent = q
-      ? Math.min(q.maxConcurrent || profile.maxConcurrentUploads, profile.maxConcurrentUploads + 1)
-      : profile.maxConcurrentUploads;
+    const maxQueue = q && q.maxConcurrent ? Math.min(maxGlobal, q.maxConcurrent) : maxGlobal;
 
-    const activeCount = this.store.uploads.filter(
-      (u) => u.queueId === queueId && this.activeControllers.has(u.id)
-    ).length;
+    while (this.activeControllers.size < maxGlobal) {
+      const activeInQueue = this.store.uploads.filter(
+        (u) => u.queueId === queueId && this.activeControllers.has(u.id)
+      ).length;
+      if (activeInQueue >= maxQueue) break;
 
-    const slots = Math.max(0, maxConcurrent - activeCount);
-    if (slots === 0) return;
-
-    const pending = this.store.uploads.filter(
-      (u) => u.queueId === queueId && (u.status === 'Queued' || (q && q.running && u.status === 'Paused'))
-    );
-    for (const item of pending.slice(0, slots)) {
-      this.startUpload(item.id);
+      const next = this.store.uploads.find((u) => {
+        if (u.queueId !== queueId) return false;
+        if (this.activeControllers.has(u.id)) return false;
+        if (this.retryTimers.has(u.id)) return false;
+        return u.status === 'Queued' || (q && q.running && u.status === 'Paused');
+      });
+      if (!next) break;
+      this.startUpload(next.id, { bypassLimit: true });
     }
   }
 
   shutdown() {
+    for (const [, t] of this.retryTimers) {
+      clearTimeout(t);
+    }
+    this.retryTimers.clear();
     for (const [, ctrl] of this.activeControllers) {
       try { ctrl.abort(); } catch {}
     }
@@ -585,7 +720,7 @@ class UploadManager extends EventEmitter {
       this.store.uploads = this.store.uploads.filter((u) => u.status !== 'Complete');
       this.store.saveUploads();
     }
-    this.closeSession();
+    this.closeBrowseSession();
     this._updateWakeLock();
   }
 }
@@ -593,4 +728,5 @@ class UploadManager extends EventEmitter {
 module.exports = {
   UploadManager,
   secureOverwriteAndDelete,
+  clampSimultaneous,
 };
