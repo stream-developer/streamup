@@ -21,19 +21,25 @@ Ver todos los lanzamientos: **[Releases de StreamUP](https://github.com/stream-d
 
 ## Capturas de pantalla
 
+### Interfaz principal
+![Interfaz principal de StreamUP](docs/screenshots/01-interfaz-principal.png)
+
 ### 1. Servidor SSH/SFTP y autenticación por clave privada
-![Configuración del servidor SSH/SFTP](docs/screenshots/01-servidor-ssh.png)
+![Configuración del servidor SSH/SFTP](docs/screenshots/02-servidor-ssh.png)
 
 ### 2. Encapsulamiento de red y Kill-Switch estricto
-![Encapsulamiento de red y Kill-Switch](docs/screenshots/02-encapsulamiento.png)
+![Encapsulamiento de red y Kill-Switch](docs/screenshots/03-encapsulamiento.png)
 
 ### 3. Carpetas (Origen y Destino separados) y reglas adicionales
-![Configuración de carpetas origen y destino](docs/screenshots/03-carpetas-origen-destino.png)
+![Configuración de carpetas origen y destino](docs/screenshots/04-carpetas-origen-destino.png)
 
-### 4. Balance Anonimato / Velocidad (ajustable en tiempo real)
-| Velocidad Segura (`30% / 70%`) | Sigilo Máximo (`80% / 20%`) |
-| :---: | :---: |
-| ![Perfil Velocidad Segura](docs/screenshots/04-privacidad-velocidad-segura.png) | ![Perfil Sigilo Máximo](docs/screenshots/05-privacidad-sigilo-maximo.png) |
+### Explorador remoto SFTP integrado
+![Explorador remoto SFTP](docs/screenshots/05-explorador-remoto-sftp.png)
+
+### 4. Balance Anonimato / Velocidad (ajustable en tiempo real + cola estilo FileZilla)
+| Velocidad Máxima (`25% / 75%` — `64` bloques) | Equilibrio Sigilo (`60% / 40%` — `32` bloques) | Sigilo Máximo (`100% / 0%` — `8` bloques) |
+| :---: | :---: | :---: |
+| ![Perfil Velocidad Máxima](docs/screenshots/06-privacidad-velocidad-maxima.png) | ![Perfil Equilibrio 60/40](docs/screenshots/07-privacidad-equilibrio-60-40.png) | ![Perfil Sigilo Máximo](docs/screenshots/08-privacidad-sigilo-maximo.png) |
 
 ---
 
